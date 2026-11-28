@@ -13,9 +13,9 @@ use tokio::net::TcpStream;
 use tokio::time;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::tls::{NoTls, NoTlsStream};
-use tokio_postgres::types::{Kind, Type};
+use tokio_postgres::types::{Kind, ToSql, Type};
 use tokio_postgres::{
-    AsyncMessage, Client, Config, Connection, Error, IsolationLevel, SimpleQueryMessage,
+    AsyncMessage, Client, Config, Connection, Error, IsolationLevel, Row, SimpleQueryMessage,
 };
 
 mod binary_copy;
@@ -907,6 +907,193 @@ async fn query_portal() {
     assert_eq!(r2[0].get::<_, &str>(1), "charlie");
 
     assert_eq!(r3.len(), 0);
+}
+
+#[tokio::test]
+async fn query_portal_unnamed() {
+    let client = connect("user=postgres").await;
+
+    client
+        .batch_execute(
+            "CREATE TEMPORARY TABLE foo (
+                id SERIAL,
+                name TEXT
+            );
+
+            INSERT INTO foo (name) VALUES ('alice'), ('bob'), ('charlie');",
+        )
+        .await
+        .unwrap();
+
+    let rows: Vec<Row> = client
+        .query_portal_unnamed(
+            "SELECT id, name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            2,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get::<_, i32>(0), 1);
+    assert_eq!(rows[0].get::<_, &str>(1), "alice");
+    assert_eq!(rows[1].get::<_, i32>(0), 2);
+    assert_eq!(rows[1].get::<_, &str>(1), "bob");
+
+    let rows: Vec<Row> = client
+        .query_portal_unnamed(
+            "SELECT id, name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            0,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+
+    let rows: Vec<Row> = client
+        .query_portal_unnamed(
+            "SELECT id FROM foo WHERE false",
+            [] as [&(dyn ToSql + Sync); 0],
+            10,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 0);
+
+    let rows: Vec<Row> = client
+        .query_portal_unnamed("SELECT id FROM foo WHERE name = $1", &[&"bob"], 10)
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, i32>(0), 2);
+}
+
+#[tokio::test]
+async fn query_portal_unnamed_stops_at_max_rows() {
+    let client = connect("user=postgres").await;
+
+    // Row 4 onwards would fail to evaluate. Reading only the first 3 rows must therefore succeed,
+    // which shows the server suspended the portal instead of computing the remaining rows.
+    let rows: Vec<Row> = client
+        .query_portal_unnamed(
+            "SELECT CASE WHEN g > 3 THEN CAST(g::text || 'x' AS int) ELSE g END AS v
+             FROM generate_series(1, 100) g",
+            [] as [&(dyn ToSql + Sync); 0],
+            3,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].get::<_, i32>(0), 1);
+    assert_eq!(rows[2].get::<_, i32>(0), 3);
+
+    // With no limit the same statement must reach the failing row.
+    let err = client
+        .query_portal_unnamed(
+            "SELECT CASE WHEN g > 3 THEN CAST(g::text || 'x' AS int) ELSE g END AS v
+             FROM generate_series(1, 100) g",
+            [] as [&(dyn ToSql + Sync); 0],
+            0,
+        )
+        .await
+        .unwrap()
+        .try_collect::<Vec<Row>>()
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), Some(&SqlState::INVALID_TEXT_REPRESENTATION));
+
+    // The connection stays usable after the suspended portal is closed by Sync.
+    client.simple_query("SELECT 1").await.unwrap();
+}
+
+#[tokio::test]
+async fn query_portal_unnamed_in_transaction() {
+    let mut client = connect("user=postgres").await;
+
+    client
+        .batch_execute(
+            "CREATE TEMPORARY TABLE foo (
+                id SERIAL,
+                name TEXT
+            );
+
+            INSERT INTO foo (name) VALUES ('alice'), ('bob');",
+        )
+        .await
+        .unwrap();
+
+    // The call must not commit: a rollback after it discards the insert.
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute("INSERT INTO foo (name) VALUES ('dave')")
+        .await
+        .unwrap();
+    let rows: Vec<Row> = transaction
+        .client()
+        .query_portal_unnamed(
+            "SELECT name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            1,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, &str>(0), "alice");
+
+    // The transaction is still usable and has not been ended by the call.
+    let row = transaction.query_one("SELECT 1", &[]).await.unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+    transaction.rollback().await.unwrap();
+
+    let row = client
+        .query_one("SELECT count(*) FROM foo WHERE name = 'dave'", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 0);
+
+    // Committing the transaction keeps the insert.
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute("INSERT INTO foo (name) VALUES ('erin')")
+        .await
+        .unwrap();
+    let _: Vec<Row> = transaction
+        .client()
+        .query_portal_unnamed(
+            "SELECT name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            1,
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+
+    let row = client
+        .query_one("SELECT count(*) FROM foo WHERE name = 'erin'", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
 }
 
 #[tokio::test]
