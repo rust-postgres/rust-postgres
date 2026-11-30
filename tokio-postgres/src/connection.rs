@@ -143,14 +143,25 @@ where
                 },
             };
 
+            // A FATAL/PANIC error means the server is about to close the connection. Forward it to the request it was
+            // attributed to, then shut the connection down instead of waiting for the socket's EOF, which may arrive
+            // arbitrarily later (and is never observed if nothing polls the connection again).
+            let fatal = messages.fatal_error();
+
             match response.sender.poll_ready(cx) {
                 Poll::Ready(Ok(())) => {
                     let _ = response.sender.start_send(messages);
+                    if let Some(body) = fatal {
+                        return Err(Error::db(body));
+                    }
                     if !request_complete {
                         self.responses.push_front(response);
                     }
                 }
                 Poll::Ready(Err(_)) => {
+                    if let Some(body) = fatal {
+                        return Err(Error::db(body));
+                    }
                     // we need to keep paging through the rest of the messages even if the receiver's hung up
                     if !request_complete {
                         self.responses.push_front(response);
