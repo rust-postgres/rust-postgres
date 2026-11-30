@@ -192,6 +192,40 @@ pub async fn query_portal(
     })
 }
 
+/// Binds `params` to the unnamed portal and sends `Execute` (with `max_rows`) followed by `Sync`,
+/// all in a single write.
+///
+/// Unlike [`query_portal`], no prior `Bind` is needed, so this works directly on a `Client`.
+/// The server sends at most `max_rows` rows and then suspends the portal (`PortalSuspended`); the
+/// remaining rows are neither computed nor transferred. The stream ends at `ReadyForQuery`.
+///
+/// Outside an explicit transaction, `Sync` ends the implicit transaction. Inside one, the
+/// transaction is neither committed nor rolled back, and no subtransaction is started.
+pub async fn query_portal_unnamed<P, I>(
+    client: &InnerClient,
+    statement: Statement,
+    params: I,
+    max_rows: i32,
+) -> Result<RowStream, Error>
+where
+    P: BorrowToSql,
+    I: IntoIterator<Item = P>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let buf = client.with_buf(|buf| {
+        encode_bind(&statement, params, "", buf)?;
+        frontend::execute("", max_rows, buf).map_err(Error::encode)?;
+        frontend::sync(buf);
+        Ok(buf.split().freeze())
+    })?;
+    let responses = start(client, buf).await?;
+    Ok(RowStream {
+        statement,
+        responses,
+        rows_affected: None,
+    })
+}
+
 /// Extract the number of rows affected from [`CommandCompleteBody`].
 pub fn extract_row_affected(body: &CommandCompleteBody) -> Result<u64, Error> {
     let rows = body
