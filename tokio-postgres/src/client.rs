@@ -42,6 +42,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub struct Responses {
     receiver: mpsc::Receiver<BackendMessages>,
     cur: BackendMessages,
+    wait_for_ready: bool,
     error: Option<Error>,
 }
 
@@ -49,6 +50,9 @@ impl Responses {
     pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Message, Error>> {
         loop {
             match self.cur.next().map_err(Error::parse)? {
+                Some(Message::ErrorResponse(body)) if !self.wait_for_ready => {
+                    return Poll::Ready(Err(Error::db(body)));
+                }
                 // wait for ReadyForQuery so that the transaction status is current when the error is returned
                 Some(Message::ErrorResponse(body)) if self.error.is_none() => {
                     self.error = Some(Error::db(body))
@@ -105,6 +109,8 @@ pub struct InnerClient {
 
 impl InnerClient {
     pub fn send(&self, messages: RequestMessages) -> Result<Responses, Error> {
+        // copy-in may send its Sync only once the caller is done, so its errors must not wait for ReadyForQuery
+        let wait_for_ready = !matches!(messages, RequestMessages::CopyIn(_));
         let (sender, receiver) = mpsc::channel(1);
         let request = Request { messages, sender };
         self.sender
@@ -114,6 +120,7 @@ impl InnerClient {
         Ok(Responses {
             receiver,
             cur: BackendMessages::empty(),
+            wait_for_ready,
             error: None,
         })
     }
