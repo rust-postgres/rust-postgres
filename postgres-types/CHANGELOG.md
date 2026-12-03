@@ -1,5 +1,16 @@
 # Change Log
 
+## v0.2.15 - 2026-12-03
+
+### Added
+
+* Added support for `jiff` 1.0 via the `with-jiff-1` feature.
+* Added `FromSql` and `ToSql` implementations for `time` 0.3's `UtcDateTime`.
+
+### Changed
+
+* Upgraded the minimum `time` 0.3 version to 0.3.38.
+
 ## v0.2.14 - 2026-06-12
 
 ### Added
