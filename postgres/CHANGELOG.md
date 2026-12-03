@@ -1,5 +1,16 @@
 # Change Log
 
+## v0.19.15 - 2026-12-03
+
+### Added
+
+* Added support for `jiff` 1.0 via the `with-jiff-1` feature.
+
+### Fixed
+
+* Fixed type lookups failing when a schema ahead of `pg_catalog` in the `search_path` defines its own `=` or `>` operators.
+* Fixed the `tcp_user_timeout` connection string option being parsed as seconds instead of milliseconds.
+
 ## v0.19.14 - 2026-06-12
 
 ### Changed
