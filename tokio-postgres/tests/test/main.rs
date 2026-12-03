@@ -16,6 +16,7 @@ use tokio_postgres::tls::{NoTls, NoTlsStream};
 use tokio_postgres::types::{Kind, Type};
 use tokio_postgres::{
     AsyncMessage, Client, Config, Connection, Error, IsolationLevel, SimpleQueryMessage,
+    TransactionStatus,
 };
 
 mod binary_copy;
@@ -525,6 +526,32 @@ async fn transaction_rollback() {
     assert_eq!(rows.len(), 0);
 }
 
+#[tokio::test]
+async fn transaction_status() {
+    let mut client = connect("user=postgres").await;
+    assert_eq!(client.transaction_status(), TransactionStatus::Idle);
+
+    client.batch_execute("BEGIN").await.unwrap();
+    assert_eq!(
+        client.transaction_status(),
+        TransactionStatus::InTransaction
+    );
+
+    client.query("SELECT 1/0", &[]).await.unwrap_err();
+    assert_eq!(client.transaction_status(), TransactionStatus::InError);
+
+    client.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(client.transaction_status(), TransactionStatus::Idle);
+
+    let transaction = client.transaction().await.unwrap();
+    transaction.execute("SELECT 1", &[]).await.unwrap();
+    assert_eq!(
+        transaction.client().transaction_status(),
+        TransactionStatus::InTransaction
+    );
+    transaction.commit().await.unwrap();
+    assert_eq!(client.transaction_status(), TransactionStatus::Idle);
+}
 #[tokio::test]
 async fn transaction_future_cancellation() {
     let mut client = connect("user=postgres").await;

@@ -3,6 +3,8 @@ use fallible_iterator::FallibleIterator;
 use postgres_protocol::message::backend;
 use postgres_protocol::message::frontend::CopyData;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tokio_util::codec::{Decoder, Encoder};
 
 pub enum FrontendMessage {
@@ -35,7 +37,15 @@ impl FallibleIterator for BackendMessages {
     }
 }
 
-pub struct PostgresCodec;
+pub struct PostgresCodec {
+    transaction_status: Arc<AtomicU8>,
+}
+
+impl PostgresCodec {
+    pub fn new(transaction_status: Arc<AtomicU8>) -> PostgresCodec {
+        PostgresCodec { transaction_status }
+    }
+}
 
 impl Encoder<FrontendMessage> for PostgresCodec {
     type Error = io::Error;
@@ -81,6 +91,9 @@ impl Decoder for PostgresCodec {
             idx += len;
 
             if header.tag() == backend::READY_FOR_QUERY_TAG {
+                // the transaction status is the last byte of ReadyForQuery
+                self.transaction_status
+                    .store(src[idx - 1], Ordering::Release);
                 request_complete = true;
                 break;
             }

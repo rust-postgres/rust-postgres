@@ -33,6 +33,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll, ready};
 #[cfg(feature = "runtime")]
 use std::time::Duration;
@@ -41,20 +42,30 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub struct Responses {
     receiver: mpsc::Receiver<BackendMessages>,
     cur: BackendMessages,
+    error: Option<Error>,
 }
 
 impl Responses {
     pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Message, Error>> {
         loop {
             match self.cur.next().map_err(Error::parse)? {
-                Some(Message::ErrorResponse(body)) => return Poll::Ready(Err(Error::db(body))),
+                // wait for ReadyForQuery so that the transaction status is current when the error is returned
+                Some(Message::ErrorResponse(body)) if self.error.is_none() => {
+                    self.error = Some(Error::db(body))
+                }
+                Some(Message::ReadyForQuery(_)) if self.error.is_some() => {
+                    return Poll::Ready(Err(self.error.take().unwrap()));
+                }
+                Some(_) if self.error.is_some() => {}
                 Some(message) => return Poll::Ready(Ok(message)),
                 None => {}
             }
 
             match ready!(self.receiver.poll_next_unpin(cx)) {
                 Some(messages) => self.cur = messages,
-                None => return Poll::Ready(Err(Error::closed())),
+                None => {
+                    return Poll::Ready(Err(self.error.take().unwrap_or_else(Error::closed)));
+                }
             }
         }
     }
@@ -103,6 +114,7 @@ impl InnerClient {
         Ok(Responses {
             receiver,
             cur: BackendMessages::empty(),
+            error: None,
         })
     }
 
@@ -174,6 +186,20 @@ pub(crate) enum Addr {
     Unix(PathBuf),
 }
 
+/// The transaction status of a connection, as reported by the server.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TransactionStatus {
+    /// Not in a transaction block.
+    Idle,
+
+    /// In a transaction block.
+    InTransaction,
+
+    /// In a failed transaction block. Queries will be rejected until the transaction is rolled back.
+    InError,
+}
+
 /// An asynchronous PostgreSQL client.
 ///
 /// The client is one half of what is returned when a connection is established. Users interact with the database
@@ -186,6 +212,7 @@ pub struct Client {
     ssl_negotiation: SslNegotiation,
     process_id: i32,
     secret_key: i32,
+    transaction_status: Arc<AtomicU8>,
 }
 
 impl Client {
@@ -195,6 +222,7 @@ impl Client {
         ssl_negotiation: SslNegotiation,
         process_id: i32,
         secret_key: i32,
+        transaction_status: Arc<AtomicU8>,
     ) -> Client {
         Client {
             inner: Arc::new(InnerClient {
@@ -208,6 +236,7 @@ impl Client {
             ssl_negotiation,
             process_id,
             secret_key,
+            transaction_status,
         }
     }
 
@@ -769,6 +798,20 @@ impl Client {
     /// In that case, all future queries will fail.
     pub fn is_closed(&self) -> bool {
         self.inner.sender.is_closed()
+    }
+
+    /// Returns the transaction status of the connection.
+    ///
+    /// The server reports the status at the end of each request, so the value is current once a request has completed,
+    /// successfully or not. Requests still in flight are not accounted for. For example, dropping a [`Transaction`]
+    /// without committing sends a `ROLLBACK` in the background, and the status only changes once the server has
+    /// responded to it.
+    pub fn transaction_status(&self) -> TransactionStatus {
+        match self.transaction_status.load(Ordering::Acquire) {
+            b'T' => TransactionStatus::InTransaction,
+            b'E' => TransactionStatus::InError,
+            _ => TransactionStatus::Idle,
+        }
     }
 
     #[doc(hidden)]
