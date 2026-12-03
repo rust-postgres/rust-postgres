@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "postgres-protocol"
-version = "0.6.12"
+version = "0.6.13"
 dependencies = [
  "base64",
  "byteorder",

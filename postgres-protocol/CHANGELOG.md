@@ -1,5 +1,11 @@
 # Change Log
 
+## v0.6.13 - 2026-12-03
+
+### Changed
+
+* Upgraded `base64` to 0.23.
+
 ## v0.6.12 - 2026-06-12
 
 ### Fixed
