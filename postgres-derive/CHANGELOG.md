@@ -1,5 +1,11 @@
 # Change Log
 
+## v0.4.10 - 2026-12-03
+
+### Changed
+
+* Upgraded `syn` to 3.0.
+
 ## v0.4.9 - 2026-06-12
 
 ### Fixed

@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "postgres-derive"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "heck",
  "proc-macro2",
