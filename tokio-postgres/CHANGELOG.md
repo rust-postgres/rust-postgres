@@ -1,5 +1,21 @@
 # Change Log
 
+## v0.7.19 - 2026-12-03
+
+### Added
+
+* Added support for `jiff` 1.0 via the `with-jiff-1` feature.
+* Added support for the `runtime` feature on `wasm32-wasip2`. This requires `tokio` 1.51 or newer built with
+    `--cfg tokio_unstable`. On `wasm32-wasip2` only, host names are currently resolved with a blocking
+    `std::net::ToSocketAddrs` call, which stalls the runtime until the lookup completes, as `tokio::net::lookup_host`
+    relies on a blocking thread pool that isn't available there. Other targets are not affected and keep using
+    `tokio::net::lookup_host`, which `wasm32-wasip2` will switch to as well once `tokio` supports it there.
+
+### Fixed
+
+* Fixed type lookups failing when a schema ahead of `pg_catalog` in the `search_path` defines its own `=` or `>` operators.
+* Fixed the `tcp_user_timeout` connection string option being parsed as seconds instead of milliseconds.
+
 ## v0.7.18 - 2026-06-12
 
 ### Fixed

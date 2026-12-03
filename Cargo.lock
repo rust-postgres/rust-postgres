@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "tokio-postgres"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "async-trait",
  "bit-vec 0.6.3",
