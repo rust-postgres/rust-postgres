@@ -1,3 +1,4 @@
+use crate::error::{DbError, Severity};
 use bytes::{Buf, Bytes, BytesMut};
 use fallible_iterator::FallibleIterator;
 use postgres_protocol::message::backend;
@@ -23,6 +24,34 @@ pub struct BackendMessages(BytesMut);
 impl BackendMessages {
     pub fn empty() -> BackendMessages {
         BackendMessages(BytesMut::new())
+    }
+
+    /// Returns the first `ErrorResponse` in this batch with a severity of `FATAL` or `PANIC`, if any.
+    ///
+    /// The server closes the connection after sending such an error, so the connection must be treated as closed once
+    /// it has been forwarded, regardless of whether the socket's EOF has been observed yet.
+    pub fn fatal_error(&self) -> Option<backend::ErrorResponseBody> {
+        let mut buf = &self.0[..];
+        while let Ok(Some(header)) = backend::Header::parse(buf) {
+            let len = header.len() as usize + 1;
+            if buf.len() < len {
+                break;
+            }
+            if header.tag() == backend::ERROR_RESPONSE_TAG {
+                if let Ok(Some(backend::Message::ErrorResponse(body))) =
+                    backend::Message::parse(&mut BytesMut::from(&buf[..len]))
+                {
+                    let fatal = DbError::parse(&mut body.fields()).is_ok_and(|e| {
+                        matches!(e.parsed_severity(), Some(Severity::Fatal | Severity::Panic))
+                    });
+                    if fatal {
+                        return Some(body);
+                    }
+                }
+            }
+            buf = &buf[len..];
+        }
+        None
     }
 }
 

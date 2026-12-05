@@ -529,3 +529,66 @@ fn is_closed() {
     client.check_connection().unwrap_err();
     assert!(client.is_closed());
 }
+
+/// Deterministic version of the race in `is_closed`: the server's FATAL error arrives *after* the client has sent its
+/// `Sync`, and the socket is closed some time later. The connection must still be reported as closed as soon as the
+/// FATAL error has been observed.
+#[test]
+fn is_closed_fatal_error_before_eof() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+
+        // startup message
+        let mut len = [0; 4];
+        socket.read_exact(&mut len).unwrap();
+        let mut startup = vec![0; u32::from_be_bytes(len) as usize - 4];
+        socket.read_exact(&mut startup).unwrap();
+
+        // AuthenticationOk, ReadyForQuery(idle)
+        socket
+            .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+            .unwrap();
+
+        // wait for the Sync sent by check_connection
+        let mut sync = [0; 5];
+        socket.read_exact(&mut sync).unwrap();
+        assert_eq!(&sync, b"S\0\0\0\x04");
+
+        // FATAL 57P01, as sent by a backend hit by pg_terminate_backend
+        let mut fields = Vec::new();
+        for (tag, value) in [
+            (b'S', "FATAL"),
+            (b'V', "FATAL"),
+            (b'C', "57P01"),
+            (b'M', "terminating connection due to administrator command"),
+        ] {
+            fields.push(tag);
+            fields.extend_from_slice(value.as_bytes());
+            fields.push(0);
+        }
+        fields.push(0);
+        let mut msg = vec![b'E'];
+        msg.extend_from_slice(&(fields.len() as u32 + 4).to_be_bytes());
+        msg.extend_from_slice(&fields);
+        socket.write_all(&msg).unwrap();
+
+        // the backend closes its socket some time after sending the error
+        thread::sleep(Duration::from_millis(200));
+    });
+
+    let mut client = Client::connect(
+        &format!("host=127.0.0.1 port={port} user=postgres sslmode=disable"),
+        NoTls,
+    )
+    .unwrap();
+    assert!(!client.is_closed());
+
+    let err = client.check_connection().unwrap_err();
+    assert_eq!(err.code(), Some(&SqlState::ADMIN_SHUTDOWN));
+    assert!(client.is_closed());
+
+    server.join().unwrap();
+}
