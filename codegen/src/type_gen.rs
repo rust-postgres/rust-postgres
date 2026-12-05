@@ -87,7 +87,7 @@ impl<'a> DatParser<'a> {
 
         loop {
             match self.it.peek() {
-                Some((_, 'a'..='z')) | Some((_, '_')) => {
+                Some((_, 'a'..='z' | '0'..='9' | '_')) => {
                     self.it.next();
                 }
                 Some((i, _)) => return self.s[start..*i].to_string(),
