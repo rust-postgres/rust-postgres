@@ -576,8 +576,13 @@ impl FallibleIterator for DataRowRanges<'_> {
 
         self.remaining -= 1;
         let len = self.buf.read_i32::<BigEndian>()?;
-        if len < 0 {
+        if len == -1 {
             Ok(Some(None))
+        } else if len < 0 {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid DataRow field length",
+            ))
         } else {
             let len = len as usize;
             if self.buf.len() < len {
@@ -900,4 +905,43 @@ fn find_null(buf: &[u8], start: usize) -> io::Result<usize> {
 #[inline]
 fn get_str(buf: &[u8]) -> io::Result<&str> {
     str::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn parse_data_row(fields: &[u8]) -> DataRowBody {
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&[DATA_ROW_TAG]);
+        buf.extend_from_slice(&(fields.len() as i32 + 4).to_be_bytes());
+        buf.extend_from_slice(fields);
+        match Message::parse(&mut buf).unwrap() {
+            Some(Message::DataRow(body)) => body,
+            _ => panic!("expected DataRow"),
+        }
+    }
+
+    #[test]
+    fn data_row_ranges() {
+        let body = parse_data_row(&[
+            0, 3, // field count
+            0, 0, 0, 1, b'a', // one-byte value
+            0, 0, 0, 0, // empty value
+            255, 255, 255, 255, // NULL
+        ]);
+        let ranges = body.ranges().collect::<Vec<_>>().unwrap();
+        assert_eq!(ranges, [Some(4..5), Some(9..9), None]);
+        assert_eq!(&body.buffer()[4..5], b"a");
+    }
+
+    #[test]
+    fn data_row_rejects_negative_field_length() {
+        let body = parse_data_row(&[
+            0, 1, // field count
+            255, 255, 255, 254, // -2
+        ]);
+        let err = body.ranges().next().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
 }
