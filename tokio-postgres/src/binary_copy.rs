@@ -26,12 +26,32 @@ pin_project! {
         sink: CopyInSink<Bytes>,
         types: Vec<Type>,
         buf: BytesMut,
+        buffer_threshold: usize,
     }
 }
 
 impl BinaryCopyInWriter {
     /// Creates a new writer which will write rows of the provided types to the provided sink.
+    ///
+    /// The default [buffer threshold](Self::with_buffer_threshold) is 4096 bytes.
     pub fn new(sink: CopyInSink<Bytes>, types: &[Type]) -> BinaryCopyInWriter {
+        Self::with_buffer_threshold(sink, types, 4096)
+    }
+
+    /// Creates a writer with a custom buffer threshold in bytes.
+    ///
+    /// After encoding each complete row, the writer hands the buffer to the sink if its length
+    /// exceeds `buffer_threshold`. The first buffer includes the binary COPY header. A threshold
+    /// of zero hands off each row individually, without guaranteeing a separate network write.
+    /// [`finish`](Self::finish) sends any remaining data and the trailer.
+    ///
+    /// The threshold does not limit memory usage. A single row can exceed it. Larger thresholds
+    /// can delay the first handoff and increase memory usage.
+    pub fn with_buffer_threshold(
+        sink: CopyInSink<Bytes>,
+        types: &[Type],
+        buffer_threshold: usize,
+    ) -> BinaryCopyInWriter {
         let mut buf = BytesMut::new();
         buf.put_slice(MAGIC);
         buf.put_i32(0); // flags
@@ -41,6 +61,7 @@ impl BinaryCopyInWriter {
             sink,
             types: types.to_vec(),
             buf,
+            buffer_threshold,
         }
     }
 
@@ -91,7 +112,7 @@ impl BinaryCopyInWriter {
             BigEndian::write_i32(&mut this.buf[idx..], len);
         }
 
-        if this.buf.len() > 4096 {
+        if this.buf.len() > *this.buffer_threshold {
             this.sink.send(this.buf.split().freeze()).await?;
         }
 
