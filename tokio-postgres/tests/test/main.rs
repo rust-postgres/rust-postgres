@@ -526,6 +526,43 @@ async fn transaction_rollback() {
 }
 
 #[tokio::test]
+async fn prepare_future_cancellation() {
+    let client = connect("user=postgres").await;
+    client
+        .batch_execute("CREATE TYPE pg_temp.mood AS ENUM ('happy')")
+        .await
+        .unwrap();
+
+    // The enum result makes `prepare` look up a type after the statement was created, so
+    // the future is also dropped while that is in progress.
+    let query = "SELECT 'happy'::pg_temp.mood";
+    let count =
+        format!("SELECT count(*) FROM pg_prepared_statements WHERE statement = $q${query}$q$");
+
+    for i in 1.. {
+        let done = {
+            let fut = Cancellable {
+                fut: client.prepare(query),
+                polls_left: i,
+            };
+            fut.await.map(|res| res.expect("prepare failed")).is_some()
+        };
+
+        // `simple_query` does not prepare anything itself.
+        let messages = client.simple_query(&count).await.unwrap();
+        let prepared = messages.iter().find_map(|message| match message {
+            SimpleQueryMessage::Row(row) => row.get(0),
+            _ => None,
+        });
+        assert_eq!(prepared, Some("0"), "polls: {i}");
+
+        if done {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn transaction_future_cancellation() {
     let mut client = connect("user=postgres").await;
 
