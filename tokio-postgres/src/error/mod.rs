@@ -412,6 +412,16 @@ impl error::Error for Error {
 }
 
 impl Error {
+    // Panic messages are not followed by Error::source, unlike error reports
+    // that traverse the source chain. Include the cause at this boundary.
+    #[track_caller]
+    pub(crate) fn panic_column(&self, idx: impl fmt::Display) -> ! {
+        match self.source() {
+            Some(cause) => panic!("error retrieving column {idx}: {self}: {cause}"),
+            None => panic!("error retrieving column {idx}: {self}"),
+        }
+    }
+
     /// Consumes the error, returning its cause.
     pub fn into_source(self) -> Option<Box<dyn error::Error + Sync + Send>> {
         self.0.cause
