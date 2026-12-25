@@ -204,3 +204,57 @@ async fn test_special_params_without_wrapper() {
     assert_overflows::<time_03::Date>(&mut client, "'-infinity'", "date").await;
     assert_overflows::<time_03::Date>(&mut client, "'infinity'", "date").await;
 }
+
+async fn assert_offset_date_time_utc_overflow(value: OffsetDateTime) {
+    use std::error::Error as _;
+
+    let client = crate::connect("user=postgres").await;
+    let error = client
+        .query_one("SELECT $1::timestamptz", &[&value])
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "error serializing parameter 0");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "value too large to transmit"
+    );
+    assert_eq!(
+        client
+            .query_one("SELECT 1", &[])
+            .await
+            .unwrap()
+            .get::<_, i32>(0),
+        1
+    );
+}
+
+#[tokio::test]
+async fn offset_date_time_utc_underflow_returns_error() {
+    let value =
+        PrimitiveDateTime::MIN.assume_offset(time_03::UtcOffset::from_hms(1, 0, 0).unwrap());
+    assert_offset_date_time_utc_overflow(value).await;
+}
+
+#[tokio::test]
+async fn offset_date_time_utc_overflow_returns_error() {
+    let value =
+        PrimitiveDateTime::MAX.assume_offset(time_03::UtcOffset::from_hms(-1, 0, 0).unwrap());
+    assert_offset_date_time_utc_overflow(value).await;
+}
+
+#[tokio::test]
+async fn offset_date_time_utc_boundary_round_trips() {
+    use time_03::{Date, Month, UtcOffset};
+
+    let client = crate::connect("user=postgres").await;
+    let value = Date::from_calendar_date(9999, Month::December, 31)
+        .unwrap()
+        .with_hms(23, 30, 0)
+        .unwrap()
+        .assume_offset(UtcOffset::from_hms(1, 0, 0).unwrap());
+    let row = client
+        .query_one("SELECT $1::timestamptz", &[&value])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, OffsetDateTime>(0), value);
+}

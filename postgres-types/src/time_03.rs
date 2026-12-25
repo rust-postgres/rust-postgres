@@ -49,7 +49,9 @@ impl ToSql for OffsetDateTime {
         type_: &Type,
         w: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        let utc_datetime = self.to_offset(UtcOffset::UTC);
+        let utc_datetime = self
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or("value too large to transmit")?;
         let date = utc_datetime.date();
         let time = utc_datetime.time();
         let primitive = PrimitiveDateTime::new(date, time);
