@@ -138,6 +138,23 @@ async fn read_basic() {
 }
 
 #[tokio::test]
+#[should_panic(
+    expected = "error retrieving column 0: error deserializing column 0: cannot convert between the Rust type `i64` and the Postgres type `int4`"
+)]
+async fn wrong_type_panic_includes_cause() {
+    let client = connect("user=postgres").await;
+    let stream = client
+        .copy_out("COPY (SELECT 42::int4) TO STDOUT BINARY")
+        .await
+        .unwrap();
+    let rows = BinaryCopyOutStream::new(stream, &[Type::INT4])
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let _: i64 = rows[0].get(0);
+}
+
+#[tokio::test]
 async fn read_many_rows() {
     let client = connect("user=postgres").await;
 

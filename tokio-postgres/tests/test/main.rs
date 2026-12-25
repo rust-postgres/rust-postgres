@@ -961,6 +961,67 @@ async fn check_send() {
 }
 
 #[tokio::test]
+#[should_panic(
+    expected = "error retrieving column 0: error deserializing column 0: cannot convert between the Rust type `i64` and the Postgres type `int4`"
+)]
+async fn wrong_type_panic_includes_cause() {
+    let client = connect("user=postgres").await;
+    let row = client.query_one("SELECT 42::int4", &[]).await.unwrap();
+    let _: i64 = row.get(0);
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "error retrieving column answer: error deserializing column 0: cannot convert between the Rust type `i64` and the Postgres type `int4`"
+)]
+async fn wrong_type_panic_includes_cause_by_name() {
+    let client = connect("user=postgres").await;
+    let row = client
+        .query_one("SELECT 42::int4 AS answer", &[])
+        .await
+        .unwrap();
+    let _: i64 = row.get("answer");
+}
+
+#[tokio::test]
+#[should_panic(expected = "error retrieving column missing: invalid column `missing`")]
+async fn missing_simple_query_column_panic() {
+    let client = connect("user=postgres").await;
+    let messages = client.simple_query("SELECT 42 AS answer").await.unwrap();
+    let row = messages
+        .iter()
+        .find_map(|message| match message {
+            SimpleQueryMessage::Row(row) => Some(row),
+            _ => None,
+        })
+        .unwrap();
+    row.get("missing");
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "error retrieving column 0: error deserializing column 0: a Postgres value was `NULL`"
+)]
+async fn null_value_panic_includes_cause() {
+    let client = connect("user=postgres").await;
+    let row = client.query_one("SELECT NULL::int4", &[]).await.unwrap();
+    let _: i32 = row.get(0);
+}
+
+#[tokio::test]
+async fn wrong_type_try_get_preserves_error_source() {
+    use std::error::Error as _;
+    use tokio_postgres::types::WrongType;
+
+    let client = connect("user=postgres").await;
+    let row = client.query_one("SELECT 42::int4", &[]).await.unwrap();
+    let err = row.try_get::<_, i64>(0).unwrap_err();
+    assert_eq!(err.to_string(), "error deserializing column 0");
+    assert!(err.source().unwrap().is::<WrongType>());
+    assert_eq!(row.get::<_, i32>(0), 42);
+}
+
+#[tokio::test]
 async fn query_one() {
     let client = connect("user=postgres").await;
 
