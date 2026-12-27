@@ -115,6 +115,7 @@ pub enum Host {
 /// * `password` - The password to authenticate with.
 /// * `dbname` - The name of the database to connect to. Defaults to the username.
 /// * `options` - Command line options used to configure the server.
+/// * `unnamed_statements` - Reparse statements at bind time for transaction pools (default `false`).
 /// * `application_name` - Sets the `application_name` parameter on the server.
 /// * `sslmode` - Controls usage of TLS. If set to `disable`, TLS will not be used. If set to `prefer`, TLS will be used
 ///     if available, but not used otherwise. If set to `require`, TLS will be forced to be used. Defaults to `prefer`.
@@ -222,6 +223,7 @@ pub struct Config {
     pub(crate) password: Option<Vec<u8>>,
     pub(crate) dbname: Option<String>,
     pub(crate) options: Option<String>,
+    pub(crate) unnamed_statements: bool,
     pub(crate) application_name: Option<String>,
     pub(crate) ssl_mode: SslMode,
     pub(crate) ssl_negotiation: SslNegotiation,
@@ -252,6 +254,7 @@ impl Config {
             password: None,
             dbname: None,
             options: None,
+            unnamed_statements: false,
             application_name: None,
             ssl_mode: SslMode::Prefer,
             ssl_negotiation: SslNegotiation::Postgres,
@@ -326,6 +329,22 @@ impl Config {
     /// options have been set with the `options` method.
     pub fn get_options(&self) -> Option<&str> {
         self.options.as_deref()
+    }
+
+    /// Enables unnamed statements for transaction pools without prepared statement tracking.
+    /// Defaults to `false`.
+    ///
+    /// Each bind repeats parsing and planning with the original parameter types. If the result
+    /// columns change, the server may have executed the statement before the client detects
+    /// the change. To undo writes, use an explicit transaction and roll back on error.
+    pub fn unnamed_statements(&mut self, enabled: bool) -> &mut Config {
+        self.unnamed_statements = enabled;
+        self
+    }
+
+    /// Returns whether statements are reparsed at bind time.
+    pub fn get_unnamed_statements(&self) -> bool {
+        self.unnamed_statements
     }
 
     /// Sets the value of the `application_name` runtime parameter.
@@ -579,6 +598,18 @@ impl Config {
             "options" => {
                 self.options(value);
             }
+            "unnamed_statements" => {
+                let enabled = match value {
+                    "true" | "1" => true,
+                    "false" | "0" => false,
+                    _ => {
+                        return Err(Error::config_parse(Box::new(InvalidValue(
+                            "unnamed_statements",
+                        ))));
+                    }
+                };
+                self.unnamed_statements(enabled);
+            }
             "application_name" => {
                 self.application_name(value);
             }
@@ -736,7 +767,8 @@ impl Config {
 
     /// Connects to a PostgreSQL database over an arbitrary stream.
     ///
-    /// All of the settings other than `user`, `password`, `dbname`, `options`, and `application_name` name are ignored.
+    /// All settings other than `user`, `password`, `dbname`, `options`, `application_name`, and
+    /// `unnamed_statements` are ignored.
     pub async fn connect_raw<S, T>(
         &self,
         stream: S,
@@ -777,6 +809,7 @@ impl fmt::Debug for Config {
             .field("password", &self.password.as_ref().map(|_| Redaction {}))
             .field("dbname", &self.dbname)
             .field("options", &self.options)
+            .field("unnamed_statements", &self.unnamed_statements)
             .field("application_name", &self.application_name)
             .field("ssl_mode", &self.ssl_mode)
             .field("host", &self.host)

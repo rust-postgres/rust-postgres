@@ -47,11 +47,14 @@ where
             statement.name(),
             BorrowToSqlParamsDebug(params.as_slice()),
         );
-        encode(client, &statement, params)?
+        encode(client, &statement, params, Target::Query)?
     } else {
-        encode(client, &statement, params)?
+        encode(client, &statement, params, Target::Query)?
     };
-    let responses = start(client, buf).await?;
+    let mut responses = start(client, buf).await?;
+    if client.unnamed_statements {
+        statement.check_columns(responses.next().await?)?;
+    }
     Ok(RowStream {
         statement,
         responses,
@@ -177,6 +180,7 @@ pub async fn query_portal(
     portal: &Portal,
     max_rows: i32,
 ) -> Result<RowStream, Error> {
+    portal.statement().check_client(client)?;
     let buf = client.with_buf(|buf| {
         frontend::execute(portal.name(), max_rows, buf).map_err(Error::encode)?;
         frontend::sync(buf);
@@ -222,9 +226,9 @@ where
             statement.name(),
             BorrowToSqlParamsDebug(params.as_slice()),
         );
-        encode(client, &statement, params)?
+        encode(client, &statement, params, Target::Execute)?
     } else {
-        encode(client, &statement, params)?
+        encode(client, &statement, params, Target::Execute)?
     };
     let mut responses = start(client, buf).await?;
 
@@ -242,37 +246,34 @@ where
     }
 }
 
-async fn start(client: &InnerClient, buf: Bytes) -> Result<Responses, Error> {
+pub async fn start(client: &InnerClient, buf: Bytes) -> Result<Responses, Error> {
     let mut responses = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)))?;
-
-    match responses.next().await? {
-        Message::BindComplete => {}
-        _ => return Err(Error::unexpected_message()),
-    }
-
+    read_bind(client, &mut responses).await?;
     Ok(responses)
 }
 
-pub fn encode<P, I>(client: &InnerClient, statement: &Statement, params: I) -> Result<Bytes, Error>
-where
-    P: BorrowToSql,
-    I: IntoIterator<Item = P>,
-    I::IntoIter: ExactSizeIterator,
-{
-    client.with_buf(|buf| {
-        encode_bind(statement, params, "", buf)?;
-        frontend::execute("", 0, buf).map_err(Error::encode)?;
-        frontend::sync(buf);
-        Ok(buf.split().freeze())
-    })
+pub async fn read_bind(client: &InnerClient, responses: &mut Responses) -> Result<(), Error> {
+    if client.unnamed_statements && !matches!(responses.next().await?, Message::ParseComplete) {
+        return Err(Error::unexpected_message());
+    }
+    match responses.next().await? {
+        Message::BindComplete => Ok(()),
+        _ => Err(Error::unexpected_message()),
+    }
 }
 
-pub fn encode_bind<P, I>(
+pub enum Target<'a> {
+    Query,
+    Execute,
+    Portal(&'a str),
+}
+
+pub fn encode<P, I>(
+    client: &InnerClient,
     statement: &Statement,
     params: I,
-    portal: &str,
-    buf: &mut BytesMut,
-) -> Result<(), Error>
+    target: Target<'_>,
+) -> Result<Bytes, Error>
 where
     P: BorrowToSql,
     I: IntoIterator<Item = P>,
@@ -282,13 +283,32 @@ where
     if params.len() != statement.params().len() {
         return Err(Error::parameters(params.len(), statement.params().len()));
     }
+    statement.check_client(client)?;
 
-    encode_bind_raw(
-        statement.name(),
-        params.zip(statement.params().iter().cloned()),
-        portal,
-        buf,
-    )
+    let portal = match target {
+        Target::Portal(name) => name,
+        _ => "",
+    };
+    client.with_buf(|buf| {
+        if let Some(sql) = statement.sql() {
+            frontend::parse("", sql, statement.params().iter().map(Type::oid), buf)
+                .map_err(Error::encode)?;
+        }
+        encode_bind_raw(
+            statement.name(),
+            params.zip(statement.params().iter().cloned()),
+            portal,
+            buf,
+        )?;
+        if client.unnamed_statements && !matches!(target, Target::Execute) {
+            frontend::describe(b'P', portal, buf).map_err(Error::encode)?;
+        }
+        if !matches!(target, Target::Portal(_)) {
+            frontend::execute("", 0, buf).map_err(Error::encode)?;
+        }
+        frontend::sync(buf);
+        Ok(buf.split().freeze())
+    })
 }
 
 fn encode_bind_raw<P, I>(

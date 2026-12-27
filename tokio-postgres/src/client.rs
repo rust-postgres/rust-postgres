@@ -85,6 +85,7 @@ struct CachedTypeInfo {
 }
 
 pub struct InnerClient {
+    pub(crate) unnamed_statements: bool,
     sender: mpsc::UnboundedSender<Request>,
     cached_typeinfo: Mutex<CachedTypeInfo>,
 
@@ -195,9 +196,11 @@ impl Client {
         ssl_negotiation: SslNegotiation,
         process_id: i32,
         secret_key: i32,
+        unnamed_statements: bool,
     ) -> Client {
         Client {
             inner: Arc::new(InnerClient {
+                unnamed_statements,
                 sender,
                 cached_typeinfo: Default::default(),
                 buffer: Default::default(),

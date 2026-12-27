@@ -345,6 +345,8 @@ enum Kind {
     ToSql(usize),
     FromSql(usize),
     Column(String),
+    WrongClient,
+    StatementChanged,
     ColumnCount,
     Parameters(usize, usize),
     Closed,
@@ -386,6 +388,9 @@ impl fmt::Display for Error {
             Kind::ToSql(idx) => write!(fmt, "error serializing parameter {idx}"),
             Kind::FromSql(idx) => write!(fmt, "error deserializing column {idx}"),
             Kind::Column(column) => write!(fmt, "invalid column `{column}`"),
+            Kind::WrongClient => fmt.write_str("statement belongs to another connection"),
+            Kind::StatementChanged => fmt
+                .write_str("statement result changed during reparse, execution may have occurred"),
             Kind::ColumnCount => write!(fmt, "query returned an unexpected number of columns"),
             Kind::Parameters(real, expected) => {
                 write!(fmt, "expected {expected} parameters but got {real}")
@@ -427,6 +432,14 @@ impl Error {
     /// Determines if the error was associated with closed connection.
     pub fn is_closed(&self) -> bool {
         self.0.kind == Kind::Closed
+    }
+
+    /// Returns whether an unnamed statement's result columns changed since preparation.
+    ///
+    /// The server may already have executed the statement. Roll back the transaction
+    /// on error and discard the cached statement. Do not retry a write blindly.
+    pub fn is_statement_changed(&self) -> bool {
+        self.0.kind == Kind::StatementChanged
     }
 
     /// Returns the SQLSTATE error code associated with the error.
@@ -475,6 +488,14 @@ impl Error {
 
     pub(crate) fn column(column: String) -> Error {
         Error::new(Kind::Column(column), None)
+    }
+
+    pub(crate) fn wrong_client() -> Error {
+        Error::new(Kind::WrongClient, None)
+    }
+
+    pub(crate) fn statement_changed() -> Error {
+        Error::new(Kind::StatementChanged, None)
     }
 
     pub(crate) fn column_count() -> Error {

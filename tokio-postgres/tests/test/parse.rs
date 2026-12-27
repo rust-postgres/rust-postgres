@@ -49,6 +49,18 @@ fn settings() {
 }
 
 #[test]
+fn unnamed_statements() {
+    let mut config = Config::new();
+    assert!(!config.get_unnamed_statements());
+    check("unnamed_statements=0", &config);
+    check("unnamed_statements=false", &config);
+    config.unnamed_statements(true);
+    check("unnamed_statements=1", &config);
+    check("postgresql://?unnamed_statements=true", &config);
+    assert!("unnamed_statements=maybe".parse::<Config>().is_err());
+}
+
+#[test]
 fn keepalive_settings() {
     check(
         "keepalives=1 keepalives_idle=15 keepalives_interval=5 keepalives_retries=9",
