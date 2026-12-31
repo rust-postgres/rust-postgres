@@ -299,6 +299,62 @@ impl Client {
         Ok(RowIter::new(self.connection.as_ref(), stream))
     }
 
+    /// Like [`query_raw`], but the server stops after `max_rows` rows.
+    ///
+    /// `Bind`, `Execute(max_rows)` and `Sync` go out in one write, so with a prepared [`Statement`] the
+    /// whole call is a single round trip (a string statement is prepared first, as with `query_raw`).
+    ///
+    /// Rows beyond `max_rows` remain on the server, so they are neither computed nor transferred.
+    /// A `max_rows` of 0 means no limit, so the call then behaves like `query_raw`.
+    ///
+    /// Outside an explicit transaction, the statement runs in an implicit transaction that ends at
+    /// the protocol `Sync`. Inside a transaction, this method neither commits, rolls back, nor
+    /// starts a subtransaction. The unnamed portal is replaced by the next `Bind` on this
+    /// connection.
+    ///
+    /// See the asynchronous `tokio_postgres::Client::query_portal_unnamed` for protocol details.
+    ///
+    /// [`query_raw`]: #method.query_raw
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), postgres::Error> {
+    /// # let mut client = postgres::Client::connect("host=localhost user=postgres", postgres::NoTls)?;
+    /// use postgres::fallible_iterator::FallibleIterator;
+    ///
+    /// // Only the first 100 rows are produced by the server.
+    /// let mut it = client.query_portal_unnamed(
+    ///     "SELECT foo FROM bar WHERE biz = $1 ORDER BY foo",
+    ///     &[&"some value"],
+    ///     100,
+    /// )?;
+    ///
+    /// while let Some(row) = it.next()? {
+    ///     let foo: i32 = row.get("foo");
+    ///     println!("foo: {}", foo);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn query_portal_unnamed<T, P, I>(
+        &mut self,
+        query: &T,
+        params: I,
+        max_rows: i32,
+    ) -> Result<RowIter<'_>, Error>
+    where
+        T: ?Sized + ToStatement,
+        P: BorrowToSql,
+        I: IntoIterator<Item = P>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let stream = self
+            .connection
+            .block_on(self.client.query_portal_unnamed(query, params, max_rows))?;
+        Ok(RowIter::new(self.connection.as_ref(), stream))
+    }
+
     /// Like `query`, but requires the types of query parameters to be explicitly specified.
     ///
     /// Compared to `query`, this method allows performing queries without three round trips (for

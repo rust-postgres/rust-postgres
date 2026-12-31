@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 use tokio_postgres::NoTls;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::types::Type;
+use tokio_postgres::types::{ToSql, Type};
 
 use super::*;
 use crate::binary_copy::{BinaryCopyInWriter, BinaryCopyOutIter};
@@ -368,6 +368,158 @@ fn portal() {
     let rows = transaction.query_portal(&portal, 2).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, i32>(0), 3);
+}
+
+#[test]
+fn query_portal_unnamed() {
+    let mut client = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
+
+    client
+        .simple_query(
+            "CREATE TEMPORARY TABLE foo (id INT, name TEXT);
+             INSERT INTO foo (id, name) VALUES (1, 'alice'), (2, 'bob'), (3, 'charlie');",
+        )
+        .unwrap();
+
+    let rows = client
+        .query_portal_unnamed(
+            "SELECT id FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            2,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get::<_, i32>(0), 1);
+    assert_eq!(rows[1].get::<_, i32>(0), 2);
+
+    let rows = client
+        .query_portal_unnamed(
+            "SELECT id FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            0,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+
+    let rows = client
+        .query_portal_unnamed(
+            "SELECT id FROM foo WHERE false",
+            [] as [&(dyn ToSql + Sync); 0],
+            10,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 0);
+
+    let rows = client
+        .query_portal_unnamed("SELECT id FROM foo WHERE name = $1", &[&"bob"], 10)
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, i32>(0), 2);
+}
+
+#[test]
+fn query_portal_unnamed_stops_at_max_rows() {
+    let mut client = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
+
+    // Row 4 onwards would fail to evaluate. Reading only the first 3 rows must therefore succeed,
+    // which shows the server suspended the portal instead of computing the remaining rows.
+    let rows = client
+        .query_portal_unnamed(
+            "SELECT CASE WHEN g > 3 THEN CAST(g::text || 'x' AS int) ELSE g END AS v
+             FROM generate_series(1, 100) g",
+            [] as [&(dyn ToSql + Sync); 0],
+            3,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].get::<_, i32>(0), 3);
+
+    // With no limit the same statement must reach the failing row.
+    let err = client
+        .query_portal_unnamed(
+            "SELECT CASE WHEN g > 3 THEN CAST(g::text || 'x' AS int) ELSE g END AS v
+             FROM generate_series(1, 100) g",
+            [] as [&(dyn ToSql + Sync); 0],
+            0,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), Some(&SqlState::INVALID_TEXT_REPRESENTATION));
+
+    // The connection stays usable after the suspended portal is closed by Sync.
+    client.simple_query("SELECT 1").unwrap();
+}
+
+#[test]
+fn query_portal_unnamed_in_transaction() {
+    let mut client = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
+
+    client
+        .simple_query(
+            "CREATE TEMPORARY TABLE foo (id SERIAL, name TEXT);
+             INSERT INTO foo (name) VALUES ('alice'), ('bob');",
+        )
+        .unwrap();
+
+    // The call must not commit: a rollback after it discards the insert.
+    client.simple_query("BEGIN").unwrap();
+    client
+        .simple_query("INSERT INTO foo (name) VALUES ('dave')")
+        .unwrap();
+    let rows = client
+        .query_portal_unnamed(
+            "SELECT name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            1,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, &str>(0), "alice");
+
+    // The transaction is still usable and has not been ended by the call.
+    let rows = client.query("SELECT 1", &[]).unwrap();
+    assert_eq!(rows[0].get::<_, i32>(0), 1);
+    client.simple_query("ROLLBACK").unwrap();
+
+    let row = client
+        .query_one("SELECT count(*) FROM foo WHERE name = 'dave'", &[])
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 0);
+
+    // Committing the transaction keeps the insert.
+    client.simple_query("BEGIN").unwrap();
+    client
+        .simple_query("INSERT INTO foo (name) VALUES ('erin')")
+        .unwrap();
+    client
+        .query_portal_unnamed(
+            "SELECT name FROM foo ORDER BY id",
+            [] as [&(dyn ToSql + Sync); 0],
+            1,
+        )
+        .unwrap()
+        .collect::<Vec<_>>()
+        .unwrap();
+    client.simple_query("COMMIT").unwrap();
+
+    let row = client
+        .query_one("SELECT count(*) FROM foo WHERE name = 'erin'", &[])
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
 }
 
 #[test]

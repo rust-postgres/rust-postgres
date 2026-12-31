@@ -1,5 +1,11 @@
 # Change Log
 
+## Unreleased
+
+### Added
+
+* Added `Client::query_portal_unnamed` method to run a statement with a row limit in a single round trip.
+
 ## v0.19.15 - 2026-12-03
 
 ### Added

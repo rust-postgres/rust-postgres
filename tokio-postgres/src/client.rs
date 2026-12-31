@@ -430,6 +430,62 @@ impl Client {
         query::query(&self.inner, statement, params).await
     }
 
+    /// Like [`query_raw`], but the server stops after `max_rows` rows.
+    ///
+    /// `Bind`, `Execute(max_rows)` and `Sync` go out in one write, so with a prepared [`Statement`] the
+    /// whole call is a single round trip (a string statement is prepared first, as with `query_raw`).
+    ///
+    /// The statement runs in the unnamed portal. Once `max_rows` rows have been produced, the server
+    /// suspends the portal instead of sending the rest, so rows beyond the limit are neither computed nor
+    /// transferred. A `max_rows` of 0 means no limit, as in the protocol, so the call then behaves
+    /// like `query_raw`.
+    ///
+    /// Outside an explicit transaction, the statement runs in an implicit transaction that ends at
+    /// the `Sync`. Inside a transaction, this method neither commits, rolls back, nor starts a
+    /// subtransaction, so the transaction remains usable afterwards.
+    ///
+    /// The unnamed portal is replaced by the next `Bind` on this connection, and it is closed by
+    /// the `Sync` sent by this method.
+    ///
+    /// [`query_raw`]: #method.query_raw
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn async_main(client: &tokio_postgres::Client) -> Result<(), tokio_postgres::Error> {
+    /// use std::pin::pin;
+    /// use futures_util::TryStreamExt;
+    ///
+    /// // Only the first 100 rows are produced by the server.
+    /// let mut it = pin!(client.query_portal_unnamed(
+    ///     "SELECT foo FROM bar WHERE biz = $1 ORDER BY foo",
+    ///     &[&"some value"],
+    ///     100,
+    /// ).await?);
+    ///
+    /// while let Some(row) = it.try_next().await? {
+    ///     let foo: i32 = row.get("foo");
+    ///     println!("foo: {}", foo);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn query_portal_unnamed<T, P, I>(
+        &self,
+        statement: &T,
+        params: I,
+        max_rows: i32,
+    ) -> Result<RowStream, Error>
+    where
+        T: ?Sized + ToStatement,
+        P: BorrowToSql,
+        I: IntoIterator<Item = P>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let statement = statement.__convert().into_statement(&self.inner).await?;
+        query::query_portal_unnamed(&self.inner, statement, params, max_rows).await
+    }
+
     /// Like `query`, but requires the types of query parameters to be explicitly specified.
     ///
     /// Compared to `query`, this method allows performing queries without three round trips (for
