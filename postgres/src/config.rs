@@ -35,6 +35,7 @@ use tokio_postgres::{Error, Socket};
 /// * `password` - The password to authenticate with.
 /// * `dbname` - The name of the database to connect to. Defaults to the username.
 /// * `options` - Command line options used to configure the server.
+/// * `unnamed_statements` - Reparse statements at bind time for transaction pools (default `false`).
 /// * `application_name` - Sets the `application_name` parameter on the server.
 /// * `sslmode` - Controls usage of TLS. If set to `disable`, TLS will not be used. If set to `prefer`, TLS will be used
 ///     if available, but not used otherwise. If set to `require`, TLS will be forced to be used. Defaults to `prefer`.
@@ -208,6 +209,22 @@ impl Config {
     /// options have been set with the `options` method.
     pub fn get_options(&self) -> Option<&str> {
         self.config.get_options()
+    }
+
+    /// Enables unnamed statements for transaction pools without prepared statement tracking.
+    /// Defaults to `false`.
+    ///
+    /// Each bind repeats parsing and planning with the original parameter types. If the result
+    /// columns change, the server may have executed the statement before the client detects
+    /// the change. To undo writes, use an explicit transaction and roll back on error.
+    pub fn unnamed_statements(&mut self, enabled: bool) -> &mut Config {
+        self.config.unnamed_statements(enabled);
+        self
+    }
+
+    /// Returns whether statements are reparsed at bind time.
+    pub fn get_unnamed_statements(&self) -> bool {
+        self.config.get_unnamed_statements()
     }
 
     /// Sets the value of the `application_name` runtime parameter.

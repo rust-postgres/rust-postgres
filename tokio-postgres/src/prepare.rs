@@ -2,6 +2,7 @@ use crate::client::InnerClient;
 use crate::codec::FrontendMessage;
 use crate::connection::RequestMessages;
 use crate::error::SqlState;
+use crate::statement::StatementKind;
 use crate::types::{Field, Kind, Oid, Type};
 use crate::{Column, Error, Statement};
 use crate::{query, slice_iter};
@@ -63,8 +64,12 @@ pub async fn prepare(
     query: &str,
     types: &[Type],
 ) -> Result<Statement, Error> {
-    let name = format!("s{}", NEXT_ID.fetch_add(1, Ordering::SeqCst));
-    let buf = encode(client, &name, query, types)?;
+    let kind = if client.unnamed_statements {
+        StatementKind::Reparse(query.into())
+    } else {
+        StatementKind::Named(format!("s{}", NEXT_ID.fetch_add(1, Ordering::SeqCst)))
+    };
+    let buf = encode(client, kind.name(), query, types)?;
     let mut responses = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)))?;
 
     match responses.next().await? {
@@ -106,7 +111,7 @@ pub async fn prepare(
         }
     }
 
-    Ok(Statement::new(client, name, parameters, columns))
+    Ok(Statement::new(client, kind, parameters, columns))
 }
 
 fn prepare_rec<'a>(

@@ -1,10 +1,6 @@
 use crate::client::InnerClient;
-use crate::codec::FrontendMessage;
-use crate::connection::RequestMessages;
 use crate::types::BorrowToSql;
 use crate::{Error, Portal, Statement, query};
-use postgres_protocol::message::backend::Message;
-use postgres_protocol::message::frontend;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,18 +17,12 @@ where
     I::IntoIter: ExactSizeIterator,
 {
     let name = format!("p{}", NEXT_ID.fetch_add(1, Ordering::SeqCst));
-    let buf = client.with_buf(|buf| {
-        query::encode_bind(&statement, params, &name, buf)?;
-        frontend::sync(buf);
-        Ok(buf.split().freeze())
-    })?;
+    let buf = query::encode(client, &statement, params, query::Target::Portal(&name))?;
+    let mut responses = query::start(client, buf).await?;
 
-    let mut responses = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)))?;
-
-    match responses.next().await? {
-        Message::BindComplete => {}
-        _ => return Err(Error::unexpected_message()),
+    let portal = Portal::new(client, name, statement);
+    if client.unnamed_statements {
+        portal.statement().check_columns(responses.next().await?)?;
     }
-
-    Ok(Portal::new(client, name, statement))
+    Ok(portal)
 }

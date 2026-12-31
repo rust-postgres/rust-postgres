@@ -1,6 +1,4 @@
 use crate::client::{InnerClient, Responses};
-use crate::codec::FrontendMessage;
-use crate::connection::RequestMessages;
 use crate::{Error, Statement, query, slice_iter};
 use bytes::Bytes;
 use futures_util::Stream;
@@ -13,25 +11,15 @@ use std::task::{Context, Poll, ready};
 pub async fn copy_out(client: &InnerClient, statement: Statement) -> Result<CopyOutStream, Error> {
     debug!("executing copy out statement {}", statement.name());
 
-    let buf = query::encode(client, &statement, slice_iter(&[]))?;
-    let responses = start(client, buf).await?;
-    Ok(CopyOutStream { responses })
-}
-
-async fn start(client: &InnerClient, buf: Bytes) -> Result<Responses, Error> {
-    let mut responses = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)))?;
-
-    match responses.next().await? {
-        Message::BindComplete => {}
-        _ => return Err(Error::unexpected_message()),
-    }
+    let buf = query::encode(client, &statement, slice_iter(&[]), query::Target::Execute)?;
+    let mut responses = query::start(client, buf).await?;
 
     match responses.next().await? {
         Message::CopyOutResponse(_) => {}
         _ => return Err(Error::unexpected_message()),
     }
 
-    Ok(responses)
+    Ok(CopyOutStream { responses })
 }
 
 pin_project! {
