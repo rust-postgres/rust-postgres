@@ -58,7 +58,7 @@ futures-util = { version = "0.3", default-features = false, features = [
   "sink",
 ] }
 log = "0.4"
-parking_lot = "0.12"
+parking_lot = ">=0.12, <0.14" # 0.13 requires Rust 1.95
 percent-encoding = "2.0"
 pin-project-lite = "0.2.11"
 phf = "0.13"
