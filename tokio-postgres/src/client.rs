@@ -269,7 +269,7 @@ impl Client {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<R>, Error>
     where
-        T: ?Sized + ToStatement + fmt::Debug,
+        T: ?Sized + ToStatement,
     {
         let rows: Vec<Row> = self
             .query_raw(statement, slice_iter(params))
@@ -316,7 +316,7 @@ impl Client {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<R, Error>
     where
-        T: ?Sized + ToStatement + fmt::Debug,
+        T: ?Sized + ToStatement,
     {
         let row = self.query_one(statement, params).await?;
 
@@ -372,7 +372,7 @@ impl Client {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<R>, Error>
     where
-        T: ?Sized + ToStatement + fmt::Debug,
+        T: ?Sized + ToStatement,
     {
         let row = self.query_opt(statement, params).await?;
 
