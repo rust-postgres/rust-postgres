@@ -1,7 +1,7 @@
 use crate::connection::Connection;
 use crate::{
     CancelToken, Config, CopyInWriter, CopyOutReader, Notifications, RowIter, Statement,
-    ToStatement, Transaction, TransactionBuilder,
+    ToStatement, Transaction, TransactionBuilder, TransactionStatus,
 };
 use std::task::Poll;
 use std::time::Duration;
@@ -690,6 +690,15 @@ impl Client {
     /// If this returns `true`, the client is no longer usable.
     pub fn is_closed(&self) -> bool {
         self.client.is_closed()
+    }
+
+    /// Returns the transaction status of the connection.
+    ///
+    /// The server reports the status at the end of each request, so the value is current once a request has completed,
+    /// successfully or not. Dropping a [`Transaction`] without committing queues a `ROLLBACK` that is sent with the
+    /// next request, so the status only changes after that request.
+    pub fn transaction_status(&self) -> TransactionStatus {
+        self.client.transaction_status()
     }
 
     /// Closes the client's connection to the server.

@@ -17,6 +17,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::Framed;
@@ -98,8 +100,9 @@ where
     )
     .await?;
 
+    let transaction_status = Arc::new(AtomicU8::new(b'I'));
     let mut stream = StartupStream {
-        inner: Framed::new(stream, PostgresCodec),
+        inner: Framed::new(stream, PostgresCodec::new(transaction_status.clone())),
         buf: BackendMessages::empty(),
         delayed: VecDeque::new(),
     };
@@ -120,6 +123,7 @@ where
         config.ssl_negotiation,
         process_id,
         secret_key,
+        transaction_status,
     );
     let connection = Connection::new(stream.inner, stream.delayed, parameters, receiver);
 

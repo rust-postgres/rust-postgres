@@ -72,7 +72,7 @@
 pub use fallible_iterator;
 pub use tokio_postgres::{
     Column, IsolationLevel, Notification, Portal, SimpleQueryMessage, Socket, Statement,
-    ToStatement, error, row, tls, types,
+    ToStatement, TransactionStatus, error, row, tls, types,
 };
 
 pub use crate::cancel_token::CancelToken;

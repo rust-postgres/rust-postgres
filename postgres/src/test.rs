@@ -103,6 +103,23 @@ fn transaction_drop() {
 }
 
 #[test]
+fn transaction_status() {
+    let mut client = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
+    assert_eq!(client.transaction_status(), TransactionStatus::Idle);
+
+    client.batch_execute("BEGIN").unwrap();
+    assert_eq!(
+        client.transaction_status(),
+        TransactionStatus::InTransaction
+    );
+
+    client.query("SELECT 1/0", &[]).unwrap_err();
+    assert_eq!(client.transaction_status(), TransactionStatus::InError);
+
+    client.batch_execute("ROLLBACK").unwrap();
+    assert_eq!(client.transaction_status(), TransactionStatus::Idle);
+}
+#[test]
 fn transaction_drop_immediate_rollback() {
     let mut client = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
     let mut client2 = Client::connect("host=localhost port=5433 user=postgres", NoTls).unwrap();
