@@ -4,7 +4,7 @@ use crate::connection::RequestMessages;
 use crate::error::SqlState;
 use crate::types::{Field, Kind, Oid, Type};
 use crate::{Column, Error, Statement};
-use crate::{query, slice_iter};
+use crate::{query, slice_iter, statement};
 use bytes::Bytes;
 use fallible_iterator::FallibleIterator;
 use futures_util::TryStreamExt;
@@ -66,10 +66,20 @@ pub async fn prepare(
     let name = format!("s{}", NEXT_ID.fetch_add(1, Ordering::SeqCst));
     let buf = encode(client, &name, query, types)?;
     let mut responses = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)))?;
+    // The server creates the statement even if this future is dropped from here on.
+    let mut guard = CloseGuard {
+        client,
+        name: Some(name),
+    };
 
-    match responses.next().await? {
-        Message::ParseComplete => {}
-        _ => return Err(Error::unexpected_message()),
+    match responses.next().await {
+        Ok(Message::ParseComplete) => {}
+        Ok(_) => return Err(Error::unexpected_message()),
+        Err(e) => {
+            // The statement was not created.
+            guard.name = None;
+            return Err(e);
+        }
     }
 
     let parameter_description = match responses.next().await? {
@@ -106,7 +116,23 @@ pub async fn prepare(
         }
     }
 
+    let name = guard.name.take().unwrap();
     Ok(Statement::new(client, name, parameters, columns))
+}
+
+/// Closes a statement which has been sent to the server but not yet handed to a
+/// [`Statement`], which otherwise closes it when dropped.
+struct CloseGuard<'a> {
+    client: &'a InnerClient,
+    name: Option<String>,
+}
+
+impl Drop for CloseGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = &self.name {
+            statement::close(self.client, name);
+        }
+    }
 }
 
 fn prepare_rec<'a>(

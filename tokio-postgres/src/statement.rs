@@ -19,14 +19,21 @@ impl Drop for StatementInner {
             return;
         }
         if let Some(client) = self.client.upgrade() {
-            let buf = client.with_buf(|buf| {
-                frontend::close(b'S', &self.name, buf).unwrap();
-                frontend::sync(buf);
-                buf.split().freeze()
-            });
-            let _ = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)));
+            close(&client, &self.name);
         }
     }
+}
+
+/// Asks the server to close the named statement, without waiting for the reply.
+///
+/// Closing a statement that does not exist is not an error.
+pub(crate) fn close(client: &InnerClient, name: &str) {
+    let buf = client.with_buf(|buf| {
+        frontend::close(b'S', name, buf).unwrap();
+        frontend::sync(buf);
+        buf.split().freeze()
+    });
+    let _ = client.send(RequestMessages::Single(FrontendMessage::Raw(buf)));
 }
 
 /// A prepared statement.
